@@ -1,34 +1,99 @@
-# Skin Lesion Analyzer (Streamlit)
+# Skin Lesion Segmentation & Classification (Streamlit)
 
-Upload a dermoscopic image -> U-Net outlines the lesion -> background turned black -> ConvNeXt-Tiny classifies it.
+A two-stage dermoscopic image analysis web app built with PyTorch and Streamlit.  
+Upload a dermoscopic image and the app:
+1. **Segments** the lesion using a **U-Net (ResNet-34 + scSE)** model.
+2. **Isolates** the lesion on a black background (keeping only the largest connected component with holes filled) so surrounding skin artifacts do not bias classification.
+3. **Classifies** the isolated lesion crop using **ConvNeXt-Tiny** across the 7 **HAM10000** diagnostic categories.
 
-## 1. Model weights (`weights/`)
-The two `.pth` weight files (~100 MB each) are excluded from Git and hosted in [GitHub Releases](https://github.com/reetiksil/Skin-Lesion-Segmentation-and-Classification-Streamlit-app/releases/latest).
-On first run, `pipeline.py` automatically downloads any missing weight files into `weights/`.
+> **Disclaimer:** This project is a research prototype trained on a public dataset. It is **not** a medical device and cannot diagnose any condition.
 
-If you are offline or using your own trained checkpoints, copy them manually into `weights/`:
-| Copy this file | To this name |
+---
+
+## Features
+- **Interactive Diagnostic Dashboard:** Top-level KPI strip (top class, model confidence, combined malignant-group score `MEL + BCC + AKIEC`, lesion area, and runtime) with prominent clinical caution banners.
+- **Tabbed Workspace:**
+  - **Classification & Breakdown:** Color-coded 7-class probability distribution (distinguishing benign vs. malignant/pre-malignant classes) and malignant-group meter.
+  - **Segmentation & Pipeline:** Side-by-side visualization of lesion contour overlay, binary mask, isolated classifier crop, and inference telemetry.
+  - **Exports & Class Guide:** One-click downloads for the overlay (`PNG`), binary mask (`PNG`), isolated lesion (`PNG`), and class probabilities (`CSV`), plus a full HAM10000 reference table.
+- **4x Test-Time Augmentation (TTA):** Optional sidebar toggle averaging predictions across 4 flipped views.
+- **Automatic Weight Fetching:** Missing `.pth` checkpoints are automatically downloaded from [GitHub Releases](https://github.com/reetiksil/Skin-Lesion-Segmentation-and-Classification-Streamlit-app/releases/latest) on first startup.
+
+---
+
+## Quick Start
+
+```bash
+git clone https://github.com/reetiksil/Skin-Lesion-Segmentation-and-Classification-Streamlit-app.git
+cd Skin-Lesion-Segmentation-and-Classification-Streamlit-app
+pip install -r requirements.txt
+streamlit run app.py
+```
+
+On first run, `pipeline.py` automatically downloads `seg_unet_resnet34.pth` and `cls_convnext_tiny.pth` into `weights/`.
+
+### Manual / Offline Weight Setup
+If you are offline or testing custom checkpoints, place the two files in `weights/`:
+
+| Source checkpoint | Target path |
 |---|---|
-| Segmentation notebook output `best_unet_v3_r34_50ep.pth` | `weights/seg_unet_resnet34.pth` |
-| Notebook 3 output `results/convnext_tiny/best_ema.pth` | `weights/cls_convnext_tiny.pth` |
+| Segmentation notebook output (`best_unet_v3_r34_50ep.pth`) | `weights/seg_unet_resnet34.pth` |
+| Classifier notebook output (`results/convnext_tiny/best_ema.pth`) | `weights/cls_convnext_tiny.pth` |
 
-## 2. Check three constants in `pipeline.py` (the block marked MUST MATCH TRAINING)
-* `CACHE_SIZE`: the `CLS_SIZE` you used in notebook 2, cell A1 (320 if you re-cached at 320, otherwise 224).
-* `CLS_SIZE`: the "training size" printed by notebook 3, cell B1 (`Cached images: ...px | training size: ...px`).
-* `SEG_SIZE` (320) and `SEG_THR` (0.70) come from your segmentation notebook.
+You can also override the release download base URL via the `WEIGHTS_BASE_URL` environment variable.
 
-## 3. Match library versions (recommended)
-In a Kaggle cell run:
-    import torch, timm, segmentation_models_pytorch as smp
-    print(torch.__version__, timm.__version__, smp.__version__)
-and pin those versions in `requirements.txt`. Differences in `segmentation-models-pytorch` can change layer names
-and make the weights fail to load.
+---
 
-## 4. Run
-    pip install -r requirements.txt
-    streamlit run app.py
+## Project Structure
+
+```text
+.
+├── app.py                  # Streamlit UI (KPIs, tabbed workspace, exports, notices)
+├── pipeline.py             # Model loading, auto-download, segmentation & classification pipeline
+├── requirements.txt        # Python dependencies (configured for CPU PyTorch wheels)
+├── .streamlit/config.toml  # Light theme & 20 MB upload limit
+└── weights/                # Model checkpoints (.pth files gitignored, auto-downloaded on startup)
+```
+
+---
+
+## HAM10000 Classes
+
+| Code | Category | Group |
+|---|---|---|
+| `MEL` | Melanoma | Malignant / Pre-malignant |
+| `BCC` | Basal cell carcinoma | Malignant / Pre-malignant |
+| `AKIEC` | Actinic keratosis / intraepithelial carcinoma | Malignant / Pre-malignant |
+| `NV` | Melanocytic nevus | Benign |
+| `BKL` | Benign keratosis-like lesion | Benign |
+| `DF` | Dermatofibroma | Benign |
+| `VASC` | Vascular lesion | Benign |
+
+---
+
+## Model Benchmarks & Training Alignment
+
+Evaluated on a lesion-grouped held-out split of **HAM10000**:
+- **Test macro-F1:** `0.81`
+- **Test accuracy:** `86%`
+- **Melanoma recall:** `72%`
+
+If you retrain the models, keep the `MUST MATCH TRAINING` block in `pipeline.py` aligned with your training notebooks:
+- `SEG_SIZE = 320`, `SEG_THR = 0.70`, `RETRY_THRS = (0.5, 0.3, 0.15)`
+- `CACHE_SIZE = 320` (crop size saved during preprocessing)
+- `CLS_SIZE = 288` (classifier input resolution)
+
+### Library Version Tip
+Differences in `segmentation-models-pytorch` or `timm` versions can change state-dict layer names. If you encounter weight-loading errors with custom checkpoints, check your training environment versions:
+
+```python
+import torch, timm, segmentation_models_pytorch as smp
+print(torch.__version__, timm.__version__, smp.__version__)
+```
+and pin them in `requirements.txt`.
+
+---
 
 ## Deploying
-* Model weights (~100 MB each) are stored in GitHub Releases and auto-downloaded on startup if not present in `weights/`. You can override the base download URL with the `WEIGHTS_BASE_URL` environment variable if needed.
-* Hugging Face Spaces (Streamlit or Docker, free CPU) has far more memory than Streamlit Community Cloud and is the safer choice.
-* Not a medical device. Do not present results as a diagnosis.
+- **Hugging Face Spaces** (Streamlit or Docker, free CPU tier) provides more memory than Streamlit Community Cloud and is the recommended hosting option for PyTorch + U-Net + ConvNeXt-Tiny.
+- `requirements.txt` uses `--extra-index-url https://download.pytorch.org/whl/cpu` to keep container images lightweight on CPU hosts.
