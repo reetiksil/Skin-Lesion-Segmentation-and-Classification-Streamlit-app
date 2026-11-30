@@ -213,19 +213,26 @@ with st.sidebar:
         help="Averages predictions across 4 flipped views for both segmentation and classification (~4x slower).",
     )
     st.markdown("---")
-    st.markdown('<div class="side-h">Model Benchmarks (HAM10000)</div>', unsafe_allow_html=True)
+    st.markdown('<div class="side-h">Model Benchmarks</div>', unsafe_allow_html=True)
     st.markdown(
         """
-<div style="color:#5b6b7b;font-size:.85rem;line-height:1.5;margin-bottom:8px">
-Stage 1: <b>U-Net (ResNet-34)</b> isolates the lesion on a black background.<br>
-Stage 2: <b>ConvNeXt-Tiny</b> classifies the isolated crop across 7 classes.
+<div style="color:#5b6b7b;font-size:.83rem;line-height:1.45;margin-bottom:8px">
+<b>Stage 1 — Segmentation</b><br>
+U-Net (ResNet-34 + scSE) · Focal Tversky + BCE
 </div>
-<div class="metric"><span>Test macro-F1</span><b>0.81</b></div>
-<div class="metric"><span>Test accuracy</span><b>86%</b></div>
-<div class="metric"><span>Melanoma recall</span><b>72%</b></div>
-<div class="metric"><span>Evaluation split</span><b>by lesion</b></div>
-<div style="color:#5b6b7b;font-size:.76rem;margin-top:8px;line-height:1.45">
-Measured on held-out HAM10000 images. Photos from different dermatoscopes or lighting conditions may perform differently.
+<div class="metric"><span>Test Dice (per-image)</span><b>95.54%</b></div>
+<div class="metric"><span>Test IoU (per-image)</span><b>91.90%</b></div>
+<div class="metric"><span>Tuned threshold (Flip-TTA)</span><b>0.70</b></div>
+<div style="color:#5b6b7b;font-size:.83rem;line-height:1.45;margin:12px 0 8px 0">
+<b>Stage 2 — Classification (HAM10000, n=1,476)</b><br>
+ConvNeXt-Tiny · lesion-grouped test split
+</div>
+<div class="metric"><span>Test accuracy</span><b>86.2%</b></div>
+<div class="metric"><span>Test macro-F1</span><b>0.809</b></div>
+<div class="metric"><span>Balanced accuracy</span><b>81.6%</b></div>
+<div class="metric"><span>Melanoma recall</span><b>71.7%</b></div>
+<div style="color:#5b6b7b;font-size:.75rem;margin-top:8px;line-height:1.45">
+Measured on held-out test splits. Images from different dermatoscopes or lighting conditions may perform differently.
 </div>
 """,
         unsafe_allow_html=True,
@@ -340,10 +347,11 @@ st.markdown(
 # ------------------------------------------------------------------------------------------------
 # Tabbed Workspace
 # ------------------------------------------------------------------------------------------------
-tab_diag, tab_pipe, tab_export = st.tabs([
+tab_diag, tab_pipe, tab_export, tab_bench = st.tabs([
     "Classification & Breakdown",
     "Segmentation & Pipeline",
     "Exports & Class Guide",
+    "Model Benchmarks",
 ])
 
 with tab_diag:
@@ -407,6 +415,7 @@ with tab_pipe:
     t2.metric("Input size", f"{res['image'].shape[1]} × {res['image'].shape[0]} px")
     t3.metric("Segmentation time", f"{res['seconds_seg']:.2f} s")
     t4.metric("Classification time", f"{res['seconds_cls']:.2f} s")
+    st.caption("Pipeline config: U-Net (ResNet-34 + scSE) at 320×320 with validation-tuned threshold 0.70 → square lesion crop (320→288 px) → ConvNeXt-Tiny.")
 
 with tab_export:
     st.markdown("#### Download analysis outputs")
@@ -433,6 +442,29 @@ with tab_export:
         for code, meta in sorted(INFO.items(), key=lambda kv: -probs[kv[0]])
     ]
     st.dataframe(ref_rows, use_container_width=True, hide_index=True)
+
+with tab_bench:
+    st.markdown("#### Stage 1: Lesion Segmentation (U-Net ResNet-34 + scSE)")
+    st.caption("Trained for 50 epochs with Focal Tversky + BCE loss at 320×320 resolution; threshold tuned on the validation set.")
+    seg_rows = [
+        {"Setting": "Plain, thr = 0.50", "Dice (batch-pooled)": "95.09%", "Dice (per-image)": "95.16%", "IoU (per-image)": "91.28%"},
+        {"Setting": "Flip-TTA, thr = 0.50", "Dice (batch-pooled)": "95.25%", "Dice (per-image)": "95.30%", "IoU (per-image)": "91.51%"},
+        {"Setting": "Flip-TTA, thr = 0.70 (app default)", "Dice (batch-pooled)": "95.45%", "Dice (per-image)": "95.54%", "IoU (per-image)": "91.90%"},
+    ]
+    st.dataframe(seg_rows, use_container_width=True, hide_index=True)
+
+    st.markdown("#### Stage 2: Lesion Classification (ConvNeXt-Tiny on HAM10000, n = 1,476)")
+    st.caption("Evaluated on a lesion-grouped held-out test set at 288×288 input resolution (overall accuracy: 86.2%, macro-F1: 0.809, balanced accuracy: 81.6%).")
+    cls_rows = [
+        {"Class": "MEL", "Name": "Melanoma", "Precision": "0.650", "Recall": "0.717", "F1-Score": "0.682", "Support": 187},
+        {"Class": "NV", "Name": "Melanocytic nevus", "Precision": "0.929", "Recall": "0.918", "F1-Score": "0.924", "Support": 993},
+        {"Class": "BCC", "Name": "Basal cell carcinoma", "Precision": "0.873", "Recall": "0.885", "F1-Score": "0.879", "Support": 78},
+        {"Class": "AKIEC", "Name": "Actinic keratosis / intraepithelial carcinoma", "Precision": "0.500", "Recall": "0.710", "F1-Score": "0.587", "Support": 31},
+        {"Class": "BKL", "Name": "Benign keratosis-like lesion", "Precision": "0.775", "Recall": "0.676", "F1-Score": "0.722", "Support": 148},
+        {"Class": "DF", "Name": "Dermatofibroma", "Precision": "1.000", "Recall": "0.864", "F1-Score": "0.927", "Support": 22},
+        {"Class": "VASC", "Name": "Vascular lesion", "Precision": "0.941", "Recall": "0.941", "F1-Score": "0.941", "Support": 17},
+    ]
+    st.dataframe(cls_rows, use_container_width=True, hide_index=True)
 
 st.markdown(
     '<div class="disclaimer"><b>Important:</b> This is a research prototype trained on HAM10000. It is not a medical device and cannot diagnose any condition. Probabilities are model scores, not clinical risk. If you are worried about a skin lesion, see a doctor.</div>',
