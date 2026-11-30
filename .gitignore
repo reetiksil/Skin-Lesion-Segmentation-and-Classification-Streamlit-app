@@ -1,0 +1,29 @@
+# Model weights (large binaries - host externally or use Git LFS)
+weights/*.pth
+weights/*.pt
+weights/*.onnx
+weights/*.safetensors
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.Python
+build/
+dist/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Environment variables / secrets
+.env
+.streamlit/secrets.toml
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

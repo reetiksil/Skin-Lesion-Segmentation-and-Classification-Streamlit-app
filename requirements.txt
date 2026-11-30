@@ -1,0 +1,10 @@
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch
+torchvision
+timm
+segmentation-models-pytorch
+opencv-python-headless
+scipy
+numpy
+pillow
+streamlit>=1.40
