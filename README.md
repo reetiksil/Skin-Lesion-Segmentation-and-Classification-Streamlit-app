@@ -2,7 +2,11 @@
 
 Upload a dermoscopic image -> U-Net outlines the lesion -> background turned black -> ConvNeXt-Tiny classifies it.
 
-## 1. Put the two weight files in `weights/`
+## 1. Model weights (`weights/`)
+The two `.pth` weight files (~100 MB each) are excluded from Git and hosted in [GitHub Releases](https://github.com/reetiksil/Skin-Lesion-Segmentation-and-Classification-Streamlit-app/releases/latest).
+On first run, `pipeline.py` automatically downloads any missing weight files into `weights/`.
+
+If you are offline or using your own trained checkpoints, copy them manually into `weights/`:
 | Copy this file | To this name |
 |---|---|
 | Segmentation notebook output `best_unet_v3_r34_50ep.pth` | `weights/seg_unet_resnet34.pth` |
@@ -25,6 +29,6 @@ and make the weights fail to load.
     streamlit run app.py
 
 ## Deploying
-* Weight files are about 100 MB each. GitHub rejects files over 100 MB, so use Git LFS.
+* Model weights (~100 MB each) are stored in GitHub Releases and auto-downloaded on startup if not present in `weights/`. You can override the base download URL with the `WEIGHTS_BASE_URL` environment variable if needed.
 * Hugging Face Spaces (Streamlit or Docker, free CPU) has far more memory than Streamlit Community Cloud and is the safer choice.
 * Not a medical device. Do not present results as a diagnosis.

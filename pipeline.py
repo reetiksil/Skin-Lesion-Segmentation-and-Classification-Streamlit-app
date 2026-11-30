@@ -8,6 +8,8 @@ the classifier will silently get inputs it was never trained on.
 from __future__ import annotations
 
 import os
+import shutil
+import urllib.request
 
 import cv2
 import numpy as np
@@ -20,9 +22,14 @@ from scipy import ndimage as ndi
 # Files
 # ----------------------------------------------------------------------------------------
 BASE = os.path.dirname(os.path.abspath(__file__))
-SEG_WEIGHTS = os.path.join(BASE, "weights", "seg_unet_resnet34.pth")     # from segmentation notebook
-CLS_WEIGHTS = os.path.join(BASE, "weights", "cls_convnext_tiny.pth")     # results/convnext_tiny/best_ema.pth
+WEIGHTS_DIR = os.path.join(BASE, "weights")
+SEG_WEIGHTS = os.path.join(WEIGHTS_DIR, "seg_unet_resnet34.pth")     # from segmentation notebook
+CLS_WEIGHTS = os.path.join(WEIGHTS_DIR, "cls_convnext_tiny.pth")     # results/convnext_tiny/best_ema.pth
 CLS_BACKBONE = "convnext_tiny"
+RELEASE_BASE_URL = os.environ.get(
+    "WEIGHTS_BASE_URL",
+    "https://github.com/reetiksil/Skin-Lesion-Segmentation-and-Classification-Streamlit-app/releases/latest/download",
+).rstrip("/")
 
 # ----------------------------------------------------------------------------------------
 # MUST MATCH TRAINING
@@ -44,7 +51,30 @@ DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 # ----------------------------------------------------------------------------------------
 # Models
 # ----------------------------------------------------------------------------------------
+def _ensure_weight(path: str) -> None:
+    """Download a model weight file from GitHub Releases if not present locally."""
+    if os.path.isfile(path) and os.path.getsize(path) > 0:
+        return
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    name = os.path.basename(path)
+    url = f"{RELEASE_BASE_URL}/{name}"
+    tmp_path = f"{path}.tmp"
+    try:
+        with urllib.request.urlopen(url, timeout=120) as resp, open(tmp_path, "wb") as out:
+            shutil.copyfileobj(resp, out)
+        os.replace(tmp_path, path)
+    except Exception as exc:
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
+        raise RuntimeError(
+            f"Missing weight file '{path}' and failed to download it from '{url}'. "
+            "Download it manually from the GitHub Release and place it in weights/."
+        ) from exc
+
+
 def load_models():
+    _ensure_weight(SEG_WEIGHTS)
+    _ensure_weight(CLS_WEIGHTS)
     seg = smp.Unet(encoder_name="resnet34", encoder_weights=None, in_channels=3, classes=1,
                    activation=None, decoder_attention_type="scse")
     seg.load_state_dict(torch.load(SEG_WEIGHTS, map_location="cpu"))
