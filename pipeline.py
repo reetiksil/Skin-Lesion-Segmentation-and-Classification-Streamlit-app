@@ -94,6 +94,16 @@ def limit_size(img: np.ndarray) -> np.ndarray:
     return cv2.resize(img, (int(round(w * s)), int(round(h * s))), interpolation=cv2.INTER_AREA)
 
 
+def dull_razor(img_rgb: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Remove dark dermoscopic hairs via black-hat morphology and Telea inpainting."""
+    gray = cv2.cvtColor(img_rgb, cv2.COLOR_RGB2GRAY)
+    kernel = cv2.getStructuringElement(cv2.MORPH_CROSS, (17, 17))
+    blackhat = cv2.morphologyEx(gray, cv2.MORPH_BLACKHAT, kernel)
+    _, hair_mask = cv2.threshold(blackhat, 10, 255, cv2.THRESH_BINARY)
+    cleaned = cv2.inpaint(img_rgb, hair_mask, 1, cv2.INPAINT_TELEA)
+    return cleaned, hair_mask
+
+
 def clean_mask(m: np.ndarray) -> np.ndarray:
     """Keep only the largest blob and fill its holes."""
     m = m.astype(np.uint8)
@@ -191,9 +201,17 @@ def classify(cls, crop: np.ndarray, tta: bool = True) -> np.ndarray:
 # ----------------------------------------------------------------------------------------
 # Full pipeline
 # ----------------------------------------------------------------------------------------
-def run_pipeline(seg, cls, img_rgb: np.ndarray, tta: bool = True) -> dict:
+def run_pipeline(seg, cls, img_rgb: np.ndarray, tta: bool = True, use_dull_razor: bool = False) -> dict:
     import time
-    img = limit_size(np.ascontiguousarray(img_rgb))
+    raw = limit_size(np.ascontiguousarray(img_rgb))
+
+    t_hair0 = time.perf_counter()
+    if use_dull_razor:
+        img, hair_mask = dull_razor(raw)
+        hair_frac = float((hair_mask > 0).mean())
+    else:
+        img, hair_mask, hair_frac = raw, None, 0.0
+    t_hair1 = time.perf_counter()
 
     t0 = time.perf_counter()
     prob = segment_probs(seg, img, tta)
@@ -205,7 +223,11 @@ def run_pipeline(seg, cls, img_rgb: np.ndarray, tta: bool = True) -> dict:
     t2 = time.perf_counter()
 
     return dict(
+        raw_image=raw,
         image=img,
+        hair_mask=hair_mask,
+        hair_frac=hair_frac,
+        used_dull_razor=use_dull_razor,
         mask=(mask * 255).astype(np.uint8),
         overlay=outline_overlay(img, mask, fallback),
         crop=crop,
@@ -213,6 +235,7 @@ def run_pipeline(seg, cls, img_rgb: np.ndarray, tta: bool = True) -> dict:
         fallback=fallback,
         threshold=thr,
         area_frac=float(mask.mean()),
+        seconds_hair=t_hair1 - t_hair0,
         seconds_seg=t1 - t0,
         seconds_cls=t2 - t1,
         device=str(DEVICE),

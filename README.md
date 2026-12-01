@@ -11,11 +11,13 @@ Upload a dermoscopic image and the app:
 ---
 
 ## Features
-- **Interactive Diagnostic Dashboard:** Top-level KPI strip (top class, model confidence, combined malignant-group score `MEL + BCC + AKIEC`, lesion area, and runtime) with prominent clinical caution banners.
+- **Interactive Diagnostic Dashboard:** Top-level KPI strip (primary prediction, confidence & runner-up margin, combined malignant-group score `MEL + BCC + AKIEC`, segmented lesion area, and runtime) with prominent clinical caution banners.
+- **Optional Dull Razor Hair Removal:** Sidebar toggle applying 17×17 cross black-hat morphology + Telea inpainting prior to segmentation (off by default to match training; useful when heavy dark hairs occlude the lesion).
 - **Tabbed Workspace:**
-  - **Classification & Breakdown:** Color-coded 7-class probability distribution (distinguishing benign vs. malignant/pre-malignant classes) and malignant-group meter.
-  - **Segmentation & Pipeline:** Side-by-side visualization of lesion contour overlay, binary mask, isolated classifier crop, and inference telemetry.
-  - **Exports & Class Guide:** One-click downloads for the overlay (`PNG`), binary mask (`PNG`), isolated lesion (`PNG`), and class probabilities (`CSV`), plus a full HAM10000 reference table.
+  - **Diagnostic Summary:** Primary diagnosis card with malignant-group risk gauge, segmented/crop confirmation previews, and color-coded 7-class differential distribution.
+  - **Segmentation & Preprocessing:** Stage-by-stage visual inspection (including detected hair mask and inpainted image when Dull Razor is enabled) plus inference telemetry.
+  - **Validation & Benchmarks:** Held-out segmentation and per-class HAM10000 test benchmark tables.
+  - **Exports & Class Guide:** Downloads for lesion overlay (`PNG`), binary mask (`PNG`), isolated crop (`PNG`), probabilities (`CSV`), diagnostic report (`JSON`), and optional Dull Razor artifacts, alongside the HAM10000 class reference.
 - **4x Test-Time Augmentation (TTA):** Optional sidebar toggle averaging predictions across 4 flipped views.
 - **Automatic Weight Fetching:** Missing `.pth` checkpoints are automatically downloaded from [GitHub Releases](https://github.com/reetiksil/Skin-Lesion-Segmentation-and-Classification-Streamlit-app/releases/latest) on first startup.
 

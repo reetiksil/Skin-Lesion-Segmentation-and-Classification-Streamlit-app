@@ -1,34 +1,51 @@
-"""Streamlit front end: upload a dermoscopic image -> segmentation -> lesion isolation -> classification."""
+"""Streamlit front end: dermoscopic lesion segmentation, optional Dull Razor hair removal, and classification."""
 from __future__ import annotations
 
 import io
+import json
 
 import numpy as np
 import streamlit as st
 from PIL import Image, ImageOps
 
 st.set_page_config(
-    page_title="Skin Lesion Analyzer",
-    page_icon="🩺",
+    page_title="Dermoscopy AI — Lesion Segmentation & Classification",
+    page_icon="🔬",
     layout="wide",
     initial_sidebar_state="expanded",
 )
 
 # ------------------------------------------------------------------------------------------------
-# Class metadata & thresholds
+# Clinical metadata & decision thresholds
 # ------------------------------------------------------------------------------------------------
 INFO = {
-    "MEL":   dict(name="Melanoma", group="malignant", note="Serious skin cancer arising from pigment-producing melanocytes."),
-    "NV":    dict(name="Melanocytic nevus", group="benign", note="Common benign mole composed of pigment cells."),
-    "BCC":   dict(name="Basal cell carcinoma", group="malignant", note="Most common skin cancer; typically slow-growing and rarely metastasizes."),
-    "AKIEC": dict(name="Actinic keratosis / intraepithelial carcinoma", group="malignant", note="Sun-induced lesion that can be pre-cancerous or early in-situ carcinoma."),
+    "MEL":   dict(name="Melanoma", group="malignant", note="Malignant neoplasm of pigment-producing melanocytes; high clinical priority."),
+    "NV":    dict(name="Melanocytic nevus", group="benign", note="Common benign proliferation of melanocytes (mole)."),
+    "BCC":   dict(name="Basal cell carcinoma", group="malignant", note="Most common cutaneous malignancy; locally invasive, slow-growing."),
+    "AKIEC": dict(name="Actinic keratosis / intraepithelial carcinoma", group="malignant", note="Sun-induced pre-malignant lesion or early squamous cell carcinoma in situ."),
     "BKL":   dict(name="Benign keratosis-like lesion", group="benign", note="Includes seborrheic keratosis, solar lentigo, and lichen planus-like keratosis."),
-    "DF":    dict(name="Dermatofibroma", group="benign", note="Harmless, firm fibrous skin nodule."),
-    "VASC":  dict(name="Vascular lesion", group="benign", note="Benign blood-vessel lesions such as cherry angiomas or pyogenic granulomas."),
+    "DF":    dict(name="Dermatofibroma", group="benign", note="Benign, firm dermal fibrous nodule."),
+    "VASC":  dict(name="Vascular lesion", group="benign", note="Benign vascular proliferation such as cherry angioma or angiokeratoma."),
 }
 MALIGNANT = [k for k, v in INFO.items() if v["group"] == "malignant"]
-CONCERN_LEVEL = 0.25      # combined MEL+BCC+AKIEC probability above which a caution banner is shown
+CONCERN_LEVEL = 0.25      # Combined MEL+BCC+AKIEC threshold for elevated caution banner
 LOW_CONFIDENCE = 0.50
+
+SEG_BENCHMARKS = [
+    {"Setting": "Plain, thr = 0.50", "Dice (batch-pooled)": "95.09%", "Dice (per-image)": "95.16%", "IoU (per-image)": "91.28%"},
+    {"Setting": "Flip-TTA, thr = 0.50", "Dice (batch-pooled)": "95.25%", "Dice (per-image)": "95.30%", "IoU (per-image)": "91.51%"},
+    {"Setting": "Flip-TTA, thr = 0.70 (app default)", "Dice (batch-pooled)": "95.45%", "Dice (per-image)": "95.54%", "IoU (per-image)": "91.90%"},
+]
+
+CLS_BENCHMARKS = [
+    {"Class": "MEL", "Name": "Melanoma", "Group": "Malignant", "Precision": "0.650", "Recall": "0.717", "F1-Score": "0.682", "Support": 187},
+    {"Class": "NV", "Name": "Melanocytic nevus", "Group": "Benign", "Precision": "0.929", "Recall": "0.918", "F1-Score": "0.924", "Support": 993},
+    {"Class": "BCC", "Name": "Basal cell carcinoma", "Group": "Malignant", "Precision": "0.873", "Recall": "0.885", "F1-Score": "0.879", "Support": 78},
+    {"Class": "AKIEC", "Name": "Actinic keratosis / intraepithelial carcinoma", "Group": "Malignant", "Precision": "0.500", "Recall": "0.710", "F1-Score": "0.587", "Support": 31},
+    {"Class": "BKL", "Name": "Benign keratosis-like lesion", "Group": "Benign", "Precision": "0.775", "Recall": "0.676", "F1-Score": "0.722", "Support": 148},
+    {"Class": "DF", "Name": "Dermatofibroma", "Group": "Benign", "Precision": "1.000", "Recall": "0.864", "F1-Score": "0.927", "Support": 22},
+    {"Class": "VASC", "Name": "Vascular lesion", "Group": "Benign", "Precision": "0.941", "Recall": "0.941", "F1-Score": "0.941", "Support": 17},
+]
 
 
 # ------------------------------------------------------------------------------------------------
@@ -38,98 +55,176 @@ st.markdown(
     """
 <style>
 :root{
-  --ink:#16202a; --muted:#5b6b7b; --line:#dfe6ee; --card:#ffffff; --bg:#f4f7fa;
-  --teal:#0f766e; --teal-dark:#0b4f49; --teal-soft:#dcf4f0;
-  --amber:#b45309; --amber-soft:#fef3c7;
-  --red:#b42318; --red-soft:#fee4e2;
-  --green:#166534; --green-soft:#dcfce7;
+  --ink:#0f172a; --ink-soft:#334155; --muted:#64748b; --line:#e2e8f0;
+  --card:#ffffff; --bg:#f5f7fa;
+  --teal:#0f766e; --teal-dark:#115e59; --teal-soft:#f0fdfa; --teal-border:#99f6e4;
+  --amber:#b45309; --amber-soft:#fffbeb; --amber-border:#fde68a;
+  --red:#be123c; --red-soft:#fff1f2; --red-border:#fecdd3;
+  --green:#047857; --green-soft:#ecfdf5; --green-border:#a7f3d0;
 }
-.block-container{padding-top:1.25rem; padding-bottom:3rem; max-width:1280px;}
-html, body, [class*="css"]{font-family: Inter, "Segoe UI", system-ui, -apple-system, sans-serif;}
+.stApp{background-color:var(--bg);}
+.block-container{padding-top:1.25rem; padding-bottom:3rem; max-width:1320px;}
+html, body, [class*="css"]{font-family:"Inter", "Segoe UI", system-ui, -apple-system, sans-serif; color:var(--ink);}
 #MainMenu, footer{visibility:hidden;}
 
-/* Header */
-.topbar{
-  background:linear-gradient(125deg, #09353e 0%, #0f766e 60%, #149e90 100%);
-  border-radius:18px; padding:26px 32px; color:#fff; margin-bottom:20px;
-  box-shadow:0 10px 28px rgba(15,118,110,.18);
-  display:flex; justify-content:space-between; align-items:flex-end; gap:20px; flex-wrap:wrap;
+/* Top header bar */
+.header-bar{
+  background:var(--card); border:1px solid var(--line); border-radius:14px;
+  padding:20px 26px; margin-bottom:16px;
+  box-shadow:0 1px 3px rgba(15,23,42,.04);
+  display:flex; justify-content:space-between; align-items:center; gap:20px; flex-wrap:wrap;
 }
-.topbar h1{margin:0 0 6px 0; font-size:1.9rem; font-weight:800; letter-spacing:-.025em; color:#fff;}
-.topbar p{margin:0; font-size:.97rem; color:#d8f3ef; max-width:720px; line-height:1.5;}
-.chips{display:flex; gap:8px; flex-wrap:wrap; margin-top:14px;}
-.chip{background:rgba(255,255,255,.15); border:1px solid rgba(255,255,255,.26); color:#fff;
-      padding:4px 12px; border-radius:999px; font-size:.78rem; font-weight:600;}
+.header-eyebrow{
+  font-size:.72rem; font-weight:700; letter-spacing:.09em; text-transform:uppercase;
+  color:var(--teal); margin-bottom:4px;
+}
+.header-title{
+  margin:0; font-size:1.65rem; font-weight:800; letter-spacing:-.025em; color:var(--ink); line-height:1.15;
+}
+.header-sub{
+  margin:5px 0 0 0; font-size:.92rem; color:var(--muted); max-width:740px; line-height:1.45;
+}
+.header-badges{display:flex; gap:8px; flex-wrap:wrap; align-items:center;}
+.h-badge{
+  background:#f8fafc; border:1px solid var(--line); color:var(--ink-soft);
+  padding:5px 11px; border-radius:999px; font-size:.76rem; font-weight:600; white-space:nowrap;
+}
+.h-badge.accent{background:var(--teal-soft); border-color:var(--teal-border); color:var(--teal-dark);}
 
-/* Cards & KPIs */
-.card{background:var(--card); border:1px solid var(--line); border-radius:16px; padding:20px 22px;
-      box-shadow:0 1px 3px rgba(16,24,40,.04);}
-.kpi-grid{display:grid; grid-template-columns:repeat(4,1fr); gap:14px; margin:14px 0 18px 0;}
-.kpi{background:var(--card); border:1px solid var(--line); border-radius:14px; padding:14px 18px;
-     box-shadow:0 1px 2px rgba(16,24,40,.03);}
-.kpi-label{font-size:.74rem; font-weight:700; text-transform:uppercase; letter-spacing:.06em; color:var(--muted);}
-.kpi-val{font-size:1.55rem; font-weight:800; color:var(--ink); margin-top:4px; line-height:1.15;}
-.kpi-sub{font-size:.8rem; color:var(--muted); margin-top:3px;}
-@media (max-width: 900px){ .kpi-grid{grid-template-columns:repeat(2,1fr);} }
+/* Active config strip */
+.config-card{
+  background:var(--card); border:1px solid var(--line); border-radius:12px;
+  padding:14px 18px; height:100%; box-shadow:0 1px 2px rgba(15,23,42,.03);
+}
+.config-title{
+  font-size:.73rem; font-weight:700; text-transform:uppercase; letter-spacing:.07em;
+  color:var(--muted); margin-bottom:8px;
+}
+.config-row{
+  display:flex; justify-content:space-between; align-items:center;
+  padding:4px 0; font-size:.84rem; border-bottom:1px dashed var(--line);
+}
+.config-row:last-child{border-bottom:none;}
+.config-row span{color:var(--muted);}
+.config-row b{color:var(--ink); font-weight:600;}
+
+/* Uploader polish */
+[data-testid="stFileUploader"] section{
+  border:1.5px dashed #cbd5e1; border-radius:12px; background:var(--card);
+  padding:14px 18px; transition:border-color .15s ease;
+}
+[data-testid="stFileUploader"] section:hover{border-color:var(--teal);}
+
+/* Alert banners */
+.alert-banner{
+  border-radius:10px; padding:12px 16px; font-size:.88rem; line-height:1.5;
+  margin-bottom:10px; border:1px solid; border-left-width:4px;
+}
+.alert-banner.warn{background:var(--amber-soft); border-color:var(--amber-border); border-left-color:var(--amber); color:#78350f;}
+.alert-banner.alert{background:var(--red-soft); border-color:var(--red-border); border-left-color:var(--red); color:#881337;}
+
+/* KPI strip */
+.kpi-grid{display:grid; grid-template-columns:repeat(4,1fr); gap:12px; margin:12px 0 18px 0;}
+.kpi{
+  background:var(--card); border:1px solid var(--line); border-radius:12px;
+  padding:15px 18px; box-shadow:0 1px 2px rgba(15,23,42,.03);
+}
+.kpi-label{font-size:.72rem; font-weight:700; text-transform:uppercase; letter-spacing:.07em; color:var(--muted);}
+.kpi-val{font-size:1.55rem; font-weight:800; color:var(--ink); margin-top:4px; line-height:1.15; font-variant-numeric:tabular-nums;}
+.kpi-sub{font-size:.79rem; color:var(--muted); margin-top:4px;}
+@media (max-width: 960px){ .kpi-grid{grid-template-columns:repeat(2,1fr);} }
 @media (max-width: 520px){ .kpi-grid{grid-template-columns:1fr;} }
 
-/* Diagnosis card */
-.pred-label{color:var(--muted); font-size:.75rem; font-weight:700; letter-spacing:.08em; text-transform:uppercase;}
-.pred-code{font-size:2.4rem; font-weight:800; letter-spacing:-.03em; color:var(--ink); line-height:1.05; margin-top:4px;}
-.pred-name{font-size:1.08rem; font-weight:600; color:var(--ink); margin-top:2px;}
-.pred-note{color:var(--muted); font-size:.9rem; margin-top:10px; line-height:1.5;}
-.pill{display:inline-block; padding:4px 11px; border-radius:999px; font-size:.76rem; font-weight:700; margin-top:10px;}
-.pill.malignant{background:var(--red-soft); color:var(--red);}
-.pill.benign{background:var(--green-soft); color:var(--green);}
+/* Cards */
+.panel{
+  background:var(--card); border:1px solid var(--line); border-radius:14px;
+  padding:20px 22px; box-shadow:0 1px 3px rgba(15,23,42,.04);
+}
+.panel-label{
+  font-size:.73rem; font-weight:700; text-transform:uppercase; letter-spacing:.08em;
+  color:var(--muted); margin-bottom:10px;
+}
 
-/* Malignant group meter */
-.meter-wrap{margin-top:16px; padding-top:14px; border-top:1px dashed var(--line);}
-.meter-head{display:flex; justify-content:space-between; font-size:.82rem; font-weight:600; color:var(--muted); margin-bottom:6px;}
-.meter-head b{color:var(--ink);}
-.meter-track{background:#edf1f5; border-radius:999px; height:10px; overflow:hidden;}
-.meter-fill{height:100%; border-radius:999px;}
+/* Primary diagnosis card */
+.diag-code{font-size:2.35rem; font-weight:800; letter-spacing:-.03em; color:var(--ink); line-height:1.05;}
+.diag-name{font-size:1.08rem; font-weight:600; color:var(--ink-soft); margin-top:3px;}
+.diag-note{font-size:.89rem; color:var(--muted); margin-top:10px; line-height:1.5;}
+.group-pill{
+  display:inline-block; padding:4px 11px; border-radius:999px; font-size:.75rem;
+  font-weight:700; margin-top:10px; border:1px solid;
+}
+.group-pill.malignant{background:var(--red-soft); color:var(--red); border-color:var(--red-border);}
+.group-pill.benign{background:var(--green-soft); color:var(--green); border-color:var(--green-border);}
 
-/* Probability bars */
-.bars{display:flex; flex-direction:column; gap:11px; margin-top:6px;}
-.row{display:grid; grid-template-columns:185px 1fr 58px; gap:12px; align-items:center;}
-.lab{font-weight:700; color:var(--ink); font-size:.9rem; line-height:1.2;}
-.lab span{display:block; font-weight:500; color:var(--muted); font-size:.73rem; margin-top:1px;}
-.track{background:#edf1f5; border-radius:999px; height:11px; overflow:hidden;}
-.bar{height:100%; border-radius:999px;}
-.bar.benign{background:#94b0c7;}
-.bar.malignant{background:#e18b82;}
-.bar.top.benign{background:linear-gradient(90deg, #0f766e, #14b8a6);}
-.bar.top.malignant{background:linear-gradient(90deg, #b42318, #ef4444);}
-.val{text-align:right; font-weight:700; font-variant-numeric:tabular-nums; color:var(--ink); font-size:.9rem;}
-@media (max-width: 640px){ .row{grid-template-columns:105px 1fr 52px;} .lab span{display:none;} }
+/* Risk gauge with threshold marker */
+.gauge-box{margin-top:16px; padding-top:14px; border-top:1px solid var(--line);}
+.gauge-head{display:flex; justify-content:space-between; font-size:.82rem; color:var(--ink-soft); margin-bottom:7px;}
+.gauge-head b{color:var(--ink); font-variant-numeric:tabular-nums;}
+.gauge-track{position:relative; background:#e2e8f0; border-radius:999px; height:10px; overflow:visible;}
+.gauge-fill{height:100%; border-radius:999px;}
+.gauge-marker{
+  position:absolute; left:25%; top:-3px; width:2px; height:16px; background:#0f172a; border-radius:2px;
+}
+.gauge-foot{display:flex; justify-content:space-between; font-size:.72rem; color:var(--muted); margin-top:5px;}
 
-/* Pipeline step headers */
-.step-title{display:flex; align-items:center; gap:10px; font-weight:700; color:var(--ink); margin:4px 0 6px 0;}
-.step-num{width:25px; height:25px; border-radius:50%; background:var(--teal); color:#fff; font-size:.78rem;
-          display:inline-flex; align-items:center; justify-content:center; font-weight:700;}
-.step-sub{color:var(--muted); font-size:.84rem; margin:-2px 0 10px 35px;}
+/* Differential distribution bars */
+.dist-list{display:flex; flex-direction:column; gap:11px; margin-top:4px;}
+.dist-row{display:grid; grid-template-columns:205px 1fr 60px; gap:12px; align-items:center;}
+.dist-name{font-weight:700; color:var(--ink); font-size:.89rem; line-height:1.2;}
+.dist-sub{display:block; font-weight:500; color:var(--muted); font-size:.73rem; margin-top:2px;}
+.dist-track{background:#f1f5f9; border-radius:999px; height:11px; overflow:hidden; border:1px solid #e2e8f0;}
+.dist-bar{height:100%; border-radius:999px;}
+.dist-bar.benign{background:#94a3b8;}
+.dist-bar.malignant{background:#fda4af;}
+.dist-bar.top.benign{background:linear-gradient(90deg, #0f766e, #14b8a6);}
+.dist-bar.top.malignant{background:linear-gradient(90deg, #be123c, #f43f5e);}
+.dist-val{text-align:right; font-weight:700; font-variant-numeric:tabular-nums; color:var(--ink); font-size:.89rem;}
+.dist-foot{
+  margin-top:14px; padding-top:10px; border-top:1px dashed var(--line);
+  display:flex; justify-content:space-between; flex-wrap:wrap; gap:8px; font-size:.77rem; color:var(--muted);
+}
+@media (max-width: 640px){ .dist-row{grid-template-columns:110px 1fr 52px;} .dist-sub{display:none;} }
 
-/* Empty state */
-.how{display:grid; grid-template-columns:repeat(3,1fr); gap:14px; margin-top:10px;}
-.how .card h4{margin:8px 0 4px 0; color:var(--ink); font-size:1rem;}
-.how .card p{margin:0; color:var(--muted); font-size:.88rem; line-height:1.5;}
-.how .ico{font-size:1.5rem;}
-@media (max-width: 820px){ .how{grid-template-columns:1fr;} }
+/* Pipeline stage headers */
+.stage-card{
+  background:var(--card); border:1px solid var(--line); border-radius:12px;
+  padding:14px 16px; margin-bottom:10px;
+}
+.stage-head{display:flex; align-items:center; gap:10px; font-weight:700; font-size:.95rem; color:var(--ink);}
+.stage-num{
+  background:#f1f5f9; border:1px solid var(--line); color:var(--teal-dark);
+  font-size:.72rem; font-weight:800; padding:2px 8px; border-radius:6px; font-variant-numeric:tabular-nums;
+}
+.stage-desc{font-size:.82rem; color:var(--muted); margin-top:4px; line-height:1.45;}
 
-/* Notices & disclaimer */
-.notice{border-radius:12px; padding:12px 16px; font-size:.89rem; line-height:1.5; margin-bottom:10px; border:1px solid;}
-.notice.warn{background:var(--amber-soft); border-color:#f5d08a; color:#78350f;}
-.notice.alert{background:var(--red-soft); border-color:#f5b7b1; color:#7a1a12;}
-.disclaimer{margin-top:22px; padding:14px 18px; border-radius:12px; background:#eaf0f6; color:#425261; font-size:.83rem; line-height:1.55;}
+/* Empty state pipeline flow */
+.flow-grid{display:grid; grid-template-columns:repeat(4,1fr); gap:12px; margin:12px 0 18px 0;}
+.flow-card{
+  background:var(--card); border:1px solid var(--line); border-radius:12px; padding:16px 18px;
+  box-shadow:0 1px 2px rgba(15,23,42,.03);
+}
+.flow-step{font-size:.72rem; font-weight:800; color:var(--teal); letter-spacing:.08em; text-transform:uppercase;}
+.flow-title{font-size:.98rem; font-weight:700; color:var(--ink); margin:5px 0 6px 0;}
+.flow-text{font-size:.84rem; color:var(--muted); line-height:1.5; margin:0;}
+@media (max-width: 960px){ .flow-grid{grid-template-columns:repeat(2,1fr);} }
+@media (max-width: 520px){ .flow-grid{grid-template-columns:1fr;} }
 
-/* Sidebar & uploader */
+/* Tabs polish */
+button[data-baseweb="tab"]{font-weight:600 !important; font-size:.9rem !important;}
+div[data-testid="stImage"] img{border-radius:10px; border:1px solid var(--line);}
+
+/* Sidebar */
 section[data-testid="stSidebar"]{background:#ffffff; border-right:1px solid var(--line);}
-.side-h{font-weight:700; font-size:.95rem; color:var(--ink); margin:4px 0 8px 0;}
-.metric{display:flex; justify-content:space-between; padding:6px 0; border-bottom:1px dashed var(--line); font-size:.86rem; color:var(--muted);}
-.metric b{color:var(--ink);}
-[data-testid="stFileUploader"] section{border:2px dashed #b4c4d4; border-radius:16px; background:#fff; padding:22px;}
-[data-testid="stFileUploader"] section:hover{border-color:var(--teal);}
-div[data-testid="stImage"] img{border-radius:12px;}
+.side-title{font-size:.76rem; font-weight:700; text-transform:uppercase; letter-spacing:.08em; color:var(--muted); margin:6px 0 8px 0;}
+.side-metric{display:flex; justify-content:space-between; padding:5px 0; border-bottom:1px dashed var(--line); font-size:.84rem; color:var(--ink-soft);}
+.side-metric:last-child{border-bottom:none;}
+.side-metric b{color:var(--ink); font-variant-numeric:tabular-nums;}
+
+/* Disclaimer */
+.disclaimer{
+  margin-top:24px; padding:13px 18px; border-radius:10px;
+  background:#eef2f6; border:1px solid #dbe2ea; color:#475569; font-size:.82rem; line-height:1.55;
+}
 </style>
 """,
     unsafe_allow_html=True,
@@ -137,7 +232,7 @@ div[data-testid="stImage"] img{border-radius:12px;}
 
 
 # ------------------------------------------------------------------------------------------------
-# Model loading & inference helpers
+# Cached model loading & inference
 # ------------------------------------------------------------------------------------------------
 @st.cache_resource(show_spinner=False)
 def get_models():
@@ -145,33 +240,18 @@ def get_models():
     return load_models()
 
 
-@st.cache_data(show_spinner=False, max_entries=8)
-def analyze(file_bytes: bytes, tta: bool):
+@st.cache_data(show_spinner=False, max_entries=12)
+def analyze(file_bytes: bytes, tta: bool, use_dull_razor: bool):
     from pipeline import run_pipeline
     seg, cls = get_models()
     img = np.array(ImageOps.exif_transpose(Image.open(io.BytesIO(file_bytes))).convert("RGB"))
-    return run_pipeline(seg, cls, img, tta=tta)
+    return run_pipeline(seg, cls, img, tta=tta, use_dull_razor=use_dull_razor)
 
 
 def png_bytes(arr: np.ndarray) -> bytes:
     buf = io.BytesIO()
     Image.fromarray(arr).save(buf, format="PNG")
     return buf.getvalue()
-
-
-def bars_html(probs: dict[str, float], top: str) -> str:
-    rows = []
-    for code, prob in sorted(probs.items(), key=lambda kv: -kv[1]):
-        group = INFO[code]["group"]
-        top_cls = " top" if code == top else ""
-        rows.append(
-            f'<div class="row">'
-            f'  <div class="lab">{code}<span>{INFO[code]["name"]}</span></div>'
-            f'  <div class="track"><div class="bar {group}{top_cls}" style="width:{max(prob * 100, 0.8):.1f}%"></div></div>'
-            f'  <div class="val">{prob * 100:.1f}%</div>'
-            f'</div>'
-        )
-    return '<div class="bars">' + "".join(rows) + "</div>"
 
 
 def render_notices(res: dict, probs: dict[str, float], top: str, concern: float) -> None:
@@ -181,90 +261,147 @@ def render_notices(res: dict, probs: dict[str, float], top: str, concern: float)
     if res["fallback"]:
         notices.append((
             "warn",
-            "<b>Fallback mode:</b> No clear lesion boundary was detected, so the full image was passed to the classifier. Treat this output as low reliability.",
+            "<b>Fallback segmentation triggered:</b> No clear lesion boundary met the segmentation threshold, so the entire frame was passed to the classifier. Interpret results with caution.",
         ))
     if conf < LOW_CONFIDENCE:
         notices.append((
             "warn",
-            f"<b>Low confidence:</b> Top class probability is {conf * 100:.1f}%, indicating multiple plausible categories.",
+            f"<b>Low classification confidence ({conf * 100:.1f}%):</b> Probability mass is spread across multiple categories.",
         ))
     if info["group"] == "benign" and concern >= CONCERN_LEVEL:
         notices.append((
             "alert",
-            f"<b>Elevated malignant-group score ({concern * 100:.1f}%):</b> Although the top prediction is benign ({top}), combined probability across MEL + BCC + AKIEC exceeds {CONCERN_LEVEL * 100:.0f}%. Please consult a clinician.",
+            f"<b>Elevated malignant-group score ({concern * 100:.1f}%):</b> Even though {top} ({info['name']}) is the top prediction, combined probability across MEL + BCC + AKIEC exceeds the {CONCERN_LEVEL * 100:.0f}% caution threshold. Clinical evaluation is advised.",
         ))
     if info["group"] == "malignant":
         notices.append((
             "alert",
-            f"<b>Clinical caution:</b> The top prediction ({top} — {info['name']}) falls in the malignant/pre-malignant group. This prototype cannot confirm a diagnosis; please have a clinician evaluate the lesion.",
+            f"<b>Clinical caution:</b> The highest-scoring category is <b>{top} — {info['name']}</b> (malignant / pre-malignant group). This prototype is not diagnostic; please have a clinician evaluate the lesion.",
         ))
     for kind, html in notices:
-        st.markdown(f'<div class="notice {kind}">{html}</div>', unsafe_allow_html=True)
+        st.markdown(f'<div class="alert-banner {kind}">{html}</div>', unsafe_allow_html=True)
+
+
+def bars_html(probs: dict[str, float], top: str, runner_up: str) -> str:
+    rows = []
+    for code, prob in sorted(probs.items(), key=lambda kv: -kv[1]):
+        group = INFO[code]["group"]
+        top_cls = " top" if code == top else ""
+        tag = "Malignant" if group == "malignant" else "Benign"
+        rows.append(
+            f'<div class="dist-row">'
+            f'  <div class="dist-name">{code} · {tag}<span class="dist-sub">{INFO[code]["name"]}</span></div>'
+            f'  <div class="dist-track"><div class="dist-bar {group}{top_cls}" style="width:{max(prob * 100, 0.8):.1f}%"></div></div>'
+            f'  <div class="dist-val">{prob * 100:.1f}%</div>'
+            f'</div>'
+        )
+    margin = (probs[top] - probs[runner_up]) * 100
+    return (
+        '<div class="dist-list">' + "".join(rows) + "</div>"
+        f'<div class="dist-foot">'
+        f'<span>Top-1 vs Top-2 margin: <b>+{margin:.1f}%</b> ({top} over {runner_up})</span>'
+        f'<span>Teal = Benign · Crimson = Malignant / Pre-malignant</span>'
+        f'</div>'
+    )
+
+
+def render_benchmarks_section() -> None:
+    c_seg, c_cls = st.columns([5, 7], gap="large")
+    with c_seg:
+        st.markdown("#### Stage 1 — Lesion Segmentation")
+        st.caption("U-Net (ResNet-34 + scSE), 50 epochs, Focal Tversky + BCE loss at 320×320 resolution.")
+        st.dataframe(SEG_BENCHMARKS, use_container_width=True, hide_index=True)
+    with c_cls:
+        st.markdown("#### Stage 2 — Lesion Classification (HAM10000, n = 1,476)")
+        st.caption("ConvNeXt-Tiny on isolated 288×288 crops (lesion-grouped test split: 86.2% acc, 0.809 macro-F1, 81.6% bal. acc).")
+        st.dataframe(CLS_BENCHMARKS, use_container_width=True, hide_index=True)
 
 
 # ------------------------------------------------------------------------------------------------
 # Sidebar
 # ------------------------------------------------------------------------------------------------
 with st.sidebar:
-    st.markdown('<div class="side-h">Inference Settings</div>', unsafe_allow_html=True)
+    st.markdown('<div class="side-title">Pipeline Controls</div>', unsafe_allow_html=True)
+    use_dull_razor = st.toggle(
+        "Dull Razor hair removal",
+        value=False,
+        help="Applies 17x17 cross black-hat morphology + Telea inpainting before segmentation. Disabled by default because both models were trained without hair removal; enable if dark hairs obscure the lesion.",
+    )
+    if use_dull_razor:
+        st.caption("Note: Training & test benchmarks used Dull Razor OFF. Inspect the Segmentation tab to verify hair masking did not alter lesion pigment.")
+
     tta = st.toggle(
         "High-accuracy mode (4x TTA)",
         value=True,
-        help="Averages predictions across 4 flipped views for both segmentation and classification (~4x slower).",
+        help="Averages predictions over 4 flipped views for both segmentation and classification (~4x slower).",
     )
+
     st.markdown("---")
-    st.markdown('<div class="side-h">Model Benchmarks</div>', unsafe_allow_html=True)
+    st.markdown('<div class="side-title">Validated Test Benchmarks</div>', unsafe_allow_html=True)
     st.markdown(
         """
-<div style="color:#5b6b7b;font-size:.83rem;line-height:1.45;margin-bottom:8px">
-<b>Stage 1 — Segmentation</b><br>
-U-Net (ResNet-34 + scSE) · Focal Tversky + BCE
-</div>
-<div class="metric"><span>Test Dice (per-image)</span><b>95.54%</b></div>
-<div class="metric"><span>Test IoU (per-image)</span><b>91.90%</b></div>
-<div class="metric"><span>Tuned threshold (Flip-TTA)</span><b>0.70</b></div>
-<div style="color:#5b6b7b;font-size:.83rem;line-height:1.45;margin:12px 0 8px 0">
-<b>Stage 2 — Classification (HAM10000, n=1,476)</b><br>
-ConvNeXt-Tiny · lesion-grouped test split
-</div>
-<div class="metric"><span>Test accuracy</span><b>86.2%</b></div>
-<div class="metric"><span>Test macro-F1</span><b>0.809</b></div>
-<div class="metric"><span>Balanced accuracy</span><b>81.6%</b></div>
-<div class="metric"><span>Melanoma recall</span><b>71.7%</b></div>
-<div style="color:#5b6b7b;font-size:.75rem;margin-top:8px;line-height:1.45">
-Measured on held-out test splits. Images from different dermatoscopes or lighting conditions may perform differently.
+<div class="panel" style="padding:12px 14px; border-radius:10px;">
+  <div style="font-size:.76rem; font-weight:700; color:#0f766e; margin-bottom:4px;">Stage 1 · U-Net (ResNet-34 + scSE)</div>
+  <div class="side-metric"><span>Test Dice (per-image)</span><b>95.54%</b></div>
+  <div class="side-metric"><span>Test IoU (per-image)</span><b>91.90%</b></div>
+  <div class="side-metric"><span>Validation-tuned thr</span><b>0.70</b></div>
+  <div style="font-size:.76rem; font-weight:700; color:#0f766e; margin:10px 0 4px 0;">Stage 2 · ConvNeXt-Tiny (n = 1,476)</div>
+  <div class="side-metric"><span>Test accuracy</span><b>86.2%</b></div>
+  <div class="side-metric"><span>Test macro-F1</span><b>0.809</b></div>
+  <div class="side-metric"><span>Balanced accuracy</span><b>81.6%</b></div>
+  <div class="side-metric"><span>Melanoma recall</span><b>71.7%</b></div>
 </div>
 """,
         unsafe_allow_html=True,
     )
+
     st.markdown("---")
-    with st.expander("7-Class Reference"):
+    with st.expander("HAM10000 Class Scope"):
         for code, meta in INFO.items():
-            tag = "Malignant / Pre-malignant" if meta["group"] == "malignant" else "Benign"
-            st.markdown(f"**{code}** — {meta['name']} *({tag})*")
+            grp = "Malignant / Pre-malignant" if meta["group"] == "malignant" else "Benign"
+            st.markdown(f"**{code}** — {meta['name']} *({grp})*")
 
 
 # ------------------------------------------------------------------------------------------------
-# Header & Upload
+# Header & Upload Strip
 # ------------------------------------------------------------------------------------------------
 st.markdown(
     """
-<div class="topbar">
+<div class="header-bar">
   <div>
-    <h1>Skin Lesion Analyzer</h1>
-    <p>Two-stage dermoscopic analysis: U-Net isolates the lesion from surrounding skin, then ConvNeXt-Tiny classifies only the segmented lesion across 7 HAM10000 categories.</p>
-    <div class="chips">
-      <span class="chip">Segmentation: U-Net (ResNet-34)</span>
-      <span class="chip">Classifier: ConvNeXt-Tiny</span>
-      <span class="chip">Research Prototype — Not a Medical Device</span>
-    </div>
+    <div class="header-eyebrow">Dermoscopic Image Analysis Workstation</div>
+    <h1 class="header-title">Skin Lesion Segmentation &amp; Classification</h1>
+    <p class="header-sub">Two-stage deep learning pipeline: U-Net (ResNet-34 + scSE) isolates the lesion boundary, then ConvNeXt-Tiny classifies the isolated crop across 7 HAM10000 categories.</p>
+  </div>
+  <div class="header-badges">
+    <span class="h-badge accent">Stage 1: 95.54% Dice</span>
+    <span class="h-badge accent">Stage 2: 86.2% Acc · 0.809 F1</span>
+    <span class="h-badge">Research Prototype</span>
   </div>
 </div>
 """,
     unsafe_allow_html=True,
 )
 
-up = st.file_uploader("Upload a dermoscopic image (JPG, JPEG, PNG)", type=["jpg", "jpeg", "png"])
+u_col, cfg_col = st.columns([8, 4], gap="medium")
+with u_col:
+    up = st.file_uploader(
+        "Upload dermoscopic image (JPG, JPEG, PNG — max 20 MB)",
+        type=["jpg", "jpeg", "png"],
+    )
+with cfg_col:
+    st.markdown(
+        f"""
+<div class="config-card">
+  <div class="config-title">Active Inference Profile</div>
+  <div class="config-row"><span>Dull Razor hair removal</span><b>{"Enabled (pre-seg)" if use_dull_razor else "Off (matches training)"}</b></div>
+  <div class="config-row"><span>Test-time augmentation</span><b>{"4x Flip-TTA" if tta else "Single view"}</b></div>
+  <div class="config-row"><span>Segmentation threshold</span><b>0.70 (with fallback)</b></div>
+  <div class="config-row"><span>Resolutions</span><b>320px seg · 288px cls</b></div>
+</div>
+""",
+        unsafe_allow_html=True,
+    )
 
 
 # ------------------------------------------------------------------------------------------------
@@ -273,70 +410,93 @@ up = st.file_uploader("Upload a dermoscopic image (JPG, JPEG, PNG)", type=["jpg"
 if up is None:
     st.markdown(
         """
-<div class="how">
-  <div class="card"><div class="ico">🖼️</div><h4>1. Upload dermoscopy image</h4>
-    <p>Drop in a JPG or PNG dermoscopic photo with a single lesion centered in the frame.</p></div>
-  <div class="card"><div class="ico">✂️</div><h4>2. Segment &amp; isolate</h4>
-    <p>U-Net predicts the lesion mask and blacks out healthy skin so background artifacts don't bias classification.</p></div>
-  <div class="card"><div class="ico">🔬</div><h4>3. Classify 7 categories</h4>
-    <p>ConvNeXt-Tiny scores the isolated crop across MEL, NV, BCC, AKIEC, BKL, DF, and VASC.</p></div>
+<div class="flow-grid">
+  <div class="flow-card">
+    <div class="flow-step">Step 01 · Input</div>
+    <div class="flow-title">Upload &amp; Optional Hair Removal</div>
+    <p class="flow-text">Accepts JPG/PNG dermoscopy frames up to 1280px. Optional Dull Razor inpainting removes occluding dark hairs prior to segmentation.</p>
+  </div>
+  <div class="flow-card">
+    <div class="flow-step">Step 02 · Segmentation</div>
+    <div class="flow-title">U-Net (ResNet-34 + scSE)</div>
+    <p class="flow-text">Predicts the lesion probability map at 320×320, retains the largest connected component, fills holes, and retains a thin border rim.</p>
+  </div>
+  <div class="flow-card">
+    <div class="flow-step">Step 03 · Isolation</div>
+    <div class="flow-title">Background Removal</div>
+    <p class="flow-text">Blacks out surrounding skin and crops a square region with 10% margin so non-lesion artifacts cannot bias the classifier.</p>
+  </div>
+  <div class="flow-card">
+    <div class="flow-step">Step 04 · Classification</div>
+    <div class="flow-title">ConvNeXt-Tiny (7 Classes)</div>
+    <p class="flow-text">Scores the isolated 288×288 lesion crop across MEL, NV, BCC, AKIEC, BKL, DF, and VASC and flags elevated malignant-group probability.</p>
+  </div>
 </div>
-<div class="disclaimer"><b>Important:</b> This tool is a research prototype trained on a public dataset. It is not a medical device and cannot diagnose any condition. If you are concerned about a skin lesion, consult a qualified dermatologist or clinician.</div>
 """,
+        unsafe_allow_html=True,
+    )
+    with st.expander("View Model Validation & Test Benchmarks", expanded=False):
+        render_benchmarks_section()
+
+    st.markdown(
+        '<div class="disclaimer"><b>Clinical Disclaimer:</b> This application is a research prototype trained on the HAM10000 dataset. It is not a cleared medical device and cannot diagnose any condition. Probabilities represent model scores rather than clinical risk. Consult a qualified dermatologist for any concerning skin lesion.</div>',
         unsafe_allow_html=True,
     )
     st.stop()
 
 
 # ------------------------------------------------------------------------------------------------
-# Run pipeline
+# Inference execution
 # ------------------------------------------------------------------------------------------------
 file_bytes = up.getvalue()
 try:
-    with st.status("Running two-stage analysis...", expanded=False) as status:
-        status.update(label="Loading models (downloads weights on first run if needed)...")
+    with st.status("Running diagnostic pipeline...", expanded=False) as status:
+        status.update(label="Loading U-Net & ConvNeXt-Tiny models...")
         get_models()
-        status.update(label="Segmenting lesion and classifying...")
-        res = analyze(file_bytes, tta)
+        status.update(label="Processing image, segmenting lesion, and classifying...")
+        res = analyze(file_bytes, tta=tta, use_dull_razor=use_dull_razor)
         status.update(label="Analysis complete", state="complete")
 except Exception as e:      # noqa: BLE001
     st.error(f"Analysis failed: {e}")
     st.stop()
 
 probs = res["probs"]
-top = max(probs, key=probs.get)
+ranked = sorted(probs, key=probs.get, reverse=True)
+top, runner_up = ranked[0], ranked[1]
 conf = probs[top]
+margin = conf - probs[runner_up]
 concern = sum(probs[k] for k in MALIGNANT)
 info = INFO[top]
-total_time = res["seconds_seg"] + res["seconds_cls"]
+total_time = res["seconds_hair"] + res["seconds_seg"] + res["seconds_cls"]
 
-# Clinical notices at top so high-priority warnings are immediately visible
+# Clinical caution banners
 render_notices(res, probs, top, concern)
 
 # KPI summary strip
 area_txt = "Fallback (100%)" if res["fallback"] else f"{res['area_frac'] * 100:.1f}%"
+hair_sub = f"Hair removed: {res['hair_frac'] * 100:.2f}% · " if res["used_dull_razor"] else ""
 st.markdown(
     f"""
 <div class="kpi-grid">
   <div class="kpi">
-    <div class="kpi-label">Top Prediction</div>
+    <div class="kpi-label">Primary Prediction</div>
     <div class="kpi-val">{top}</div>
     <div class="kpi-sub">{info["name"]}</div>
   </div>
   <div class="kpi">
     <div class="kpi-label">Model Confidence</div>
     <div class="kpi-val">{conf * 100:.1f}%</div>
-    <div class="kpi-sub">{"High-accuracy 4x TTA" if tta else "Single-view pass"}</div>
+    <div class="kpi-sub">Margin over {runner_up}: +{margin * 100:.1f}%</div>
   </div>
   <div class="kpi">
     <div class="kpi-label">Malignant Group Score</div>
     <div class="kpi-val">{concern * 100:.1f}%</div>
-    <div class="kpi-sub">MEL + BCC + AKIEC combined</div>
+    <div class="kpi-sub">MEL + BCC + AKIEC (caution &ge; {CONCERN_LEVEL * 100:.0f}%)</div>
   </div>
   <div class="kpi">
-    <div class="kpi-label">Lesion Area</div>
+    <div class="kpi-label">Segmented Lesion Area</div>
     <div class="kpi-val">{area_txt}</div>
-    <div class="kpi-sub">Runtime: {total_time:.2f}s ({res["device"]})</div>
+    <div class="kpi-sub">{hair_sub}Runtime: {total_time:.2f}s ({res["device"]})</div>
   </div>
 </div>
 """,
@@ -345,89 +505,137 @@ st.markdown(
 
 
 # ------------------------------------------------------------------------------------------------
-# Tabbed Workspace
+# Main Analysis Tabs
 # ------------------------------------------------------------------------------------------------
-tab_diag, tab_pipe, tab_export, tab_bench = st.tabs([
-    "Classification & Breakdown",
-    "Segmentation & Pipeline",
+tab_diag, tab_pipe, tab_bench, tab_export = st.tabs([
+    "Diagnostic Summary",
+    "Segmentation & Preprocessing",
+    "Validation & Benchmarks",
     "Exports & Class Guide",
-    "Model Benchmarks",
 ])
 
 with tab_diag:
     left, right = st.columns([5, 7], gap="large")
     with left:
         group_txt = "Malignant / pre-malignant group" if info["group"] == "malignant" else "Benign group"
-        meter_color = "#b42318" if concern >= CONCERN_LEVEL else "#0f766e"
+        meter_color = "#be123c" if concern >= CONCERN_LEVEL else "#0f766e"
         st.markdown(
             f"""
-<div class="card">
-  <div class="pred-label">Most likely category</div>
-  <div class="pred-code">{top}</div>
-  <div class="pred-name">{info["name"]}</div>
-  <span class="pill {info["group"]}">{group_txt}</span>
-  <div class="pred-note">{info["note"]}</div>
-  <div class="meter-wrap">
-    <div class="meter-head"><span>Combined malignant-group score</span><b>{concern * 100:.1f}%</b></div>
-    <div class="meter-track"><div class="meter-fill" style="width:{min(max(concern * 100, 1.0), 100.0):.1f}%;background:{meter_color};"></div></div>
+<div class="panel">
+  <div class="panel-label">Most Likely Diagnostic Category</div>
+  <div class="diag-code">{top}</div>
+  <div class="diag-name">{info["name"]}</div>
+  <span class="group-pill {info["group"]}">{group_txt}</span>
+  <div class="diag-note">{info["note"]}</div>
+  <div class="gauge-box">
+    <div class="gauge-head"><span>Combined malignant-group score</span><b>{concern * 100:.1f}%</b></div>
+    <div class="gauge-track">
+      <div class="gauge-fill" style="width:{min(max(concern * 100, 1.0), 100.0):.1f}%; background:{meter_color};"></div>
+      <div class="gauge-marker" title="25% caution threshold"></div>
+    </div>
+    <div class="gauge-foot"><span>0%</span><span>25% caution marker</span><span>100%</span></div>
   </div>
 </div>
 """,
             unsafe_allow_html=True,
         )
-        st.markdown("&nbsp;")
-        p1, p2 = st.columns(2, gap="small")
-        with p1:
-            st.caption("Segmented lesion")
+        st.markdown("<div style='height:12px'></div>", unsafe_allow_html=True)
+        v1, v2 = st.columns(2, gap="small")
+        with v1:
+            st.caption("Segmented lesion boundary")
             st.image(res["overlay"], use_container_width=True)
-        with p2:
-            st.caption("Classifier input")
+        with v2:
+            st.caption("Isolated classifier crop (288×288)")
             st.image(res["crop"], use_container_width=True)
 
     with right:
         st.markdown(
-            f'<div class="card">'
-            f'<div class="pred-label" style="margin-bottom:10px">Probability distribution (teal = benign, red = malignant/pre-malignant)</div>'
-            f'{bars_html(probs, top)}'
+            f'<div class="panel">'
+            f'<div class="panel-label">Differential Class Probability Distribution</div>'
+            f'{bars_html(probs, top, runner_up)}'
             f'</div>',
             unsafe_allow_html=True,
         )
 
 with tab_pipe:
-    c1, c2, c3 = st.columns(3, gap="large")
-    with c1:
-        st.markdown('<div class="step-title"><span class="step-num">1</span>Lesion Contour</div>'
-                    '<div class="step-sub">Predicted boundary overlaid on input</div>', unsafe_allow_html=True)
+    if res["used_dull_razor"]:
+        st.markdown("#### Stage A — Dull Razor Hair Removal (Preprocessing)")
+        h1, h2, h3 = st.columns(3, gap="large")
+        with h1:
+            st.markdown('<div class="stage-card"><div class="stage-head"><span class="stage-num">01</span>Original Input</div>'
+                        '<div class="stage-desc">EXIF-oriented RGB input (max side 1280 px).</div></div>', unsafe_allow_html=True)
+            st.image(res["raw_image"], use_container_width=True)
+        with h2:
+            st.markdown(f'<div class="stage-card"><div class="stage-head"><span class="stage-num">02</span>Detected Hair Mask</div>'
+                        f'<div class="stage-desc">17×17 cross black-hat (thr 10): {res["hair_frac"] * 100:.2f}% pixels flagged.</div></div>', unsafe_allow_html=True)
+            st.image(res["hair_mask"], use_container_width=True, clamp=True)
+        with h3:
+            st.markdown('<div class="stage-card"><div class="stage-head"><span class="stage-num">03</span>Inpainted Result</div>'
+                        '<div class="stage-desc">Telea inpainting applied before segmentation.</div></div>', unsafe_allow_html=True)
+            st.image(res["image"], use_container_width=True)
+        st.markdown("---")
+        st.markdown("#### Stage B — Lesion Segmentation & Isolation")
+
+    s1, s2, s3 = st.columns(3, gap="large")
+    n_offset = 3 if res["used_dull_razor"] else 0
+    with s1:
+        st.markdown(f'<div class="stage-card"><div class="stage-head"><span class="stage-num">0{n_offset + 1}</span>Lesion Contour</div>'
+                    '<div class="stage-desc">Predicted boundary overlaid on the segmented image.</div></div>', unsafe_allow_html=True)
         st.image(res["overlay"], use_container_width=True)
-    with c2:
-        st.markdown('<div class="step-title"><span class="step-num">2</span>Binary Mask</div>'
-                    '<div class="step-sub">Largest connected component, holes filled</div>', unsafe_allow_html=True)
+    with s2:
+        st.markdown(f'<div class="stage-card"><div class="stage-head"><span class="stage-num">0{n_offset + 2}</span>Binary Mask</div>'
+                    '<div class="stage-desc">Largest connected component with holes filled + border rim.</div></div>', unsafe_allow_html=True)
         st.image(res["mask"], use_container_width=True, clamp=True)
-    with c3:
-        st.markdown('<div class="step-title"><span class="step-num">3</span>Isolated Crop</div>'
-                    '<div class="step-sub">Black-background square crop for ConvNeXt</div>', unsafe_allow_html=True)
+    with s3:
+        st.markdown(f'<div class="stage-card"><div class="stage-head"><span class="stage-num">0{n_offset + 3}</span>Isolated Classifier Input</div>'
+                    '<div class="stage-desc">Black-background square crop resized to 288×288 px.</div></div>', unsafe_allow_html=True)
         st.image(res["crop"], use_container_width=True)
 
     st.markdown("---")
-    thr = "whole image (fallback)" if res["threshold"] is None else f'{res["threshold"]:.2f}'
-    t1, t2, t3, t4 = st.columns(4)
-    t1.metric("Mask threshold", thr)
-    t2.metric("Input size", f"{res['image'].shape[1]} × {res['image'].shape[0]} px")
-    t3.metric("Segmentation time", f"{res['seconds_seg']:.2f} s")
-    t4.metric("Classification time", f"{res['seconds_cls']:.2f} s")
-    st.caption("Pipeline config: U-Net (ResNet-34 + scSE) at 320×320 with validation-tuned threshold 0.70 → square lesion crop (320→288 px) → ConvNeXt-Tiny.")
+    thr = "whole image (fallback)" if res["threshold"] is None else f"{res['threshold']:.2f}"
+    m1, m2, m3, m4, m5 = st.columns(5)
+    m1.metric("Mask threshold", thr)
+    m2.metric("Input resolution", f"{res['image'].shape[1]} × {res['image'].shape[0]}")
+    m3.metric("Dull Razor time", f"{res['seconds_hair']:.2f} s" if res["used_dull_razor"] else "Off")
+    m4.metric("Segmentation time", f"{res['seconds_seg']:.2f} s")
+    m5.metric("Classification time", f"{res['seconds_cls']:.2f} s")
+
+with tab_bench:
+    render_benchmarks_section()
+    st.markdown("---")
+    st.caption("Inference configuration: U-Net (ResNet-34 + scSE) at 320×320 with validation-tuned threshold 0.70 → square crop (320→288 px) → ConvNeXt-Tiny.")
 
 with tab_export:
-    st.markdown("#### Download analysis outputs")
-    d1, d2, d3, d4 = st.columns(4, gap="medium")
-    d1.download_button("Lesion overlay (PNG)", png_bytes(res["overlay"]), "lesion_overlay.png", "image/png", use_container_width=True)
-    d2.download_button("Binary mask (PNG)", png_bytes(res["mask"]), "lesion_mask.png", "image/png", use_container_width=True)
-    d3.download_button("Isolated lesion (PNG)", png_bytes(res["crop"]), "lesion_isolated.png", "image/png", use_container_width=True)
+    st.markdown("#### Download Analysis Artifacts")
     csv = "category,name,group,probability\n" + "\n".join(
         f"{k},{INFO[k]['name']},{INFO[k]['group']},{v:.5f}"
         for k, v in sorted(probs.items(), key=lambda kv: -kv[1])
     )
+    report = json.dumps(
+        {
+            "filename": up.name,
+            "settings": {"tta": tta, "dull_razor": use_dull_razor},
+            "top_prediction": {"code": top, "name": info["name"], "group": info["group"], "probability": round(conf, 5)},
+            "malignant_group_score": round(concern, 5),
+            "lesion_area_fraction": round(res["area_frac"], 5),
+            "segmentation_threshold": res["threshold"],
+            "fallback_used": res["fallback"],
+            "probabilities": {k: round(v, 5) for k, v in sorted(probs.items(), key=lambda kv: -kv[1])},
+        },
+        indent=2,
+    )
+
+    d1, d2, d3, d4, d5 = st.columns(5, gap="small")
+    d1.download_button("Overlay (PNG)", png_bytes(res["overlay"]), "lesion_overlay.png", "image/png", use_container_width=True)
+    d2.download_button("Binary Mask (PNG)", png_bytes(res["mask"]), "lesion_mask.png", "image/png", use_container_width=True)
+    d3.download_button("Isolated Crop (PNG)", png_bytes(res["crop"]), "lesion_isolated.png", "image/png", use_container_width=True)
     d4.download_button("Probabilities (CSV)", csv, "probabilities.csv", "text/csv", use_container_width=True)
+    d5.download_button("Report (JSON)", report, "diagnostic_report.json", "application/json", use_container_width=True)
+
+    if res["used_dull_razor"] and res["hair_mask"] is not None:
+        h_d1, h_d2, _ = st.columns([2, 2, 6], gap="small")
+        h_d1.download_button("Hair Mask (PNG)", png_bytes(res["hair_mask"]), "hair_mask.png", "image/png", use_container_width=True)
+        h_d2.download_button("Hair-Removed (PNG)", png_bytes(res["image"]), "hair_removed.png", "image/png", use_container_width=True)
 
     st.markdown("---")
     st.markdown("#### HAM10000 Class Reference")
@@ -437,36 +645,13 @@ with tab_export:
             "Category": meta["name"],
             "Group": "Malignant / Pre-malignant" if meta["group"] == "malignant" else "Benign",
             "Probability": f"{probs[code] * 100:.1f}%",
-            "Description": meta["note"],
+            "Clinical Description": meta["note"],
         }
         for code, meta in sorted(INFO.items(), key=lambda kv: -probs[kv[0]])
     ]
     st.dataframe(ref_rows, use_container_width=True, hide_index=True)
 
-with tab_bench:
-    st.markdown("#### Stage 1: Lesion Segmentation (U-Net ResNet-34 + scSE)")
-    st.caption("Trained for 50 epochs with Focal Tversky + BCE loss at 320×320 resolution; threshold tuned on the validation set.")
-    seg_rows = [
-        {"Setting": "Plain, thr = 0.50", "Dice (batch-pooled)": "95.09%", "Dice (per-image)": "95.16%", "IoU (per-image)": "91.28%"},
-        {"Setting": "Flip-TTA, thr = 0.50", "Dice (batch-pooled)": "95.25%", "Dice (per-image)": "95.30%", "IoU (per-image)": "91.51%"},
-        {"Setting": "Flip-TTA, thr = 0.70 (app default)", "Dice (batch-pooled)": "95.45%", "Dice (per-image)": "95.54%", "IoU (per-image)": "91.90%"},
-    ]
-    st.dataframe(seg_rows, use_container_width=True, hide_index=True)
-
-    st.markdown("#### Stage 2: Lesion Classification (ConvNeXt-Tiny on HAM10000, n = 1,476)")
-    st.caption("Evaluated on a lesion-grouped held-out test set at 288×288 input resolution (overall accuracy: 86.2%, macro-F1: 0.809, balanced accuracy: 81.6%).")
-    cls_rows = [
-        {"Class": "MEL", "Name": "Melanoma", "Precision": "0.650", "Recall": "0.717", "F1-Score": "0.682", "Support": 187},
-        {"Class": "NV", "Name": "Melanocytic nevus", "Precision": "0.929", "Recall": "0.918", "F1-Score": "0.924", "Support": 993},
-        {"Class": "BCC", "Name": "Basal cell carcinoma", "Precision": "0.873", "Recall": "0.885", "F1-Score": "0.879", "Support": 78},
-        {"Class": "AKIEC", "Name": "Actinic keratosis / intraepithelial carcinoma", "Precision": "0.500", "Recall": "0.710", "F1-Score": "0.587", "Support": 31},
-        {"Class": "BKL", "Name": "Benign keratosis-like lesion", "Precision": "0.775", "Recall": "0.676", "F1-Score": "0.722", "Support": 148},
-        {"Class": "DF", "Name": "Dermatofibroma", "Precision": "1.000", "Recall": "0.864", "F1-Score": "0.927", "Support": 22},
-        {"Class": "VASC", "Name": "Vascular lesion", "Precision": "0.941", "Recall": "0.941", "F1-Score": "0.941", "Support": 17},
-    ]
-    st.dataframe(cls_rows, use_container_width=True, hide_index=True)
-
 st.markdown(
-    '<div class="disclaimer"><b>Important:</b> This is a research prototype trained on HAM10000. It is not a medical device and cannot diagnose any condition. Probabilities are model scores, not clinical risk. If you are worried about a skin lesion, see a doctor.</div>',
+    '<div class="disclaimer"><b>Clinical Disclaimer:</b> This application is a research prototype trained on the HAM10000 dataset. It is not a medical device and cannot diagnose any condition. Probabilities are model scores rather than clinical risk. Consult a qualified dermatologist or clinician if you are concerned about a skin lesion.</div>',
     unsafe_allow_html=True,
 )
