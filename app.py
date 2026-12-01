@@ -309,7 +309,7 @@ def render_benchmarks_section() -> None:
     c_seg, c_cls = st.columns([5, 7], gap="large")
     with c_seg:
         st.markdown("#### Stage 1 — Lesion Segmentation")
-        st.caption("U-Net (ResNet-34 + scSE), 50 epochs, Focal Tversky + BCE loss at 320×320 resolution.")
+        st.caption("U-Net (ResNet-34 + scSE), 50 epochs, Focal Tversky + BCE loss at 320×320 (peak val Dice: 95.14%).")
         st.dataframe(SEG_BENCHMARKS, use_container_width=True, hide_index=True)
     with c_cls:
         st.markdown("#### Stage 2 — Lesion Classification (HAM10000, n = 1,476)")
@@ -342,8 +342,9 @@ with st.sidebar:
         """
 <div class="panel" style="padding:12px 14px; border-radius:10px;">
   <div style="font-size:.76rem; font-weight:700; color:#0f766e; margin-bottom:4px;">Stage 1 · U-Net (ResNet-34 + scSE)</div>
-  <div class="side-metric"><span>Test Dice (per-image)</span><b>95.54%</b></div>
-  <div class="side-metric"><span>Test IoU (per-image)</span><b>91.90%</b></div>
+  <div class="side-metric"><span>Peak Val Dice (thr = 0.50)</span><b>95.14%</b></div>
+  <div class="side-metric"><span>Test Dice (per-image, TTA)</span><b>95.54%</b></div>
+  <div class="side-metric"><span>Test IoU (per-image, TTA)</span><b>91.90%</b></div>
   <div class="side-metric"><span>Validation-tuned thr</span><b>0.70</b></div>
   <div style="font-size:.76rem; font-weight:700; color:#0f766e; margin:10px 0 4px 0;">Stage 2 · ConvNeXt-Tiny (n = 1,476)</div>
   <div class="side-metric"><span>Test accuracy</span><b>86.2%</b></div>
@@ -374,7 +375,7 @@ st.markdown(
     <p class="header-sub">Two-stage deep learning pipeline: U-Net (ResNet-34 + scSE) isolates the lesion boundary, then ConvNeXt-Tiny classifies the isolated crop across 7 HAM10000 categories.</p>
   </div>
   <div class="header-badges">
-    <span class="h-badge accent">Stage 1: 95.54% Dice</span>
+    <span class="h-badge accent">Stage 1: 95.14% Val · 95.54% Test Dice</span>
     <span class="h-badge accent">Stage 2: 86.2% Acc · 0.809 F1</span>
     <span class="h-badge">Research Prototype</span>
   </div>

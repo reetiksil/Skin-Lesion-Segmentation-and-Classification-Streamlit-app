@@ -76,7 +76,9 @@ You can also override the release download base URL via the `WEIGHTS_BASE_URL` e
 ## Model Benchmarks & Training Alignment
 
 ### Stage 1 — Segmentation (U-Net ResNet-34 + scSE, 50 epochs, Focal Tversky + BCE)
-| Setting | Dice (batch-pooled) | Dice (per-image) | IoU (per-image) |
+- **Peak Validation Dice (batch-pooled, `thr = 0.50`):** `95.14%`
+
+| Held-out Test Setting | Dice (batch-pooled) | Dice (per-image) | IoU (per-image) |
 |---|---|---|---|
 | Plain, `thr = 0.50` | 95.09% | 95.16% | 91.28% |
 | Flip-TTA, `thr = 0.50` | 95.25% | 95.30% | 91.51% |
