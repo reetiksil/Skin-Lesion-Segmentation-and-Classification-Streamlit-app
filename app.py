@@ -313,7 +313,7 @@ def render_benchmarks_section() -> None:
         st.dataframe(SEG_BENCHMARKS, use_container_width=True, hide_index=True)
     with c_cls:
         st.markdown("#### Stage 2 — Lesion Classification (HAM10000, n = 1,476)")
-        st.caption("ConvNeXt-Tiny on isolated 288×288 crops (lesion-grouped test split: 86.2% acc, 0.809 macro-F1, 81.6% bal. acc).")
+        st.caption("ConvNeXt-Tiny (`best_ema.pth`, 4x TTA) on isolated 288×288 crops (val macro-F1: 0.812; test acc: 86.2%, macro-F1: 0.809, bal. acc: 81.6%, weighted F1: 0.864).")
         st.dataframe(CLS_BENCHMARKS, use_container_width=True, hide_index=True)
 
 
@@ -346,7 +346,8 @@ with st.sidebar:
   <div class="side-metric"><span>Test Dice (per-image, TTA)</span><b>95.54%</b></div>
   <div class="side-metric"><span>Test IoU (per-image, TTA)</span><b>91.90%</b></div>
   <div class="side-metric"><span>Validation-tuned thr</span><b>0.70</b></div>
-  <div style="font-size:.76rem; font-weight:700; color:#0f766e; margin:10px 0 4px 0;">Stage 2 · ConvNeXt-Tiny (n = 1,476)</div>
+  <div style="font-size:.76rem; font-weight:700; color:#0f766e; margin:10px 0 4px 0;">Stage 2 · ConvNeXt-Tiny (n = 1,476, 4x TTA)</div>
+  <div class="side-metric"><span>Val macro-F1 (4x TTA)</span><b>0.812</b></div>
   <div class="side-metric"><span>Test accuracy</span><b>86.2%</b></div>
   <div class="side-metric"><span>Test macro-F1</span><b>0.809</b></div>
   <div class="side-metric"><span>Balanced accuracy</span><b>81.6%</b></div>

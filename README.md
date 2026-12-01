@@ -84,8 +84,8 @@ You can also override the release download base URL via the `WEIGHTS_BASE_URL` e
 | Flip-TTA, `thr = 0.50` | 95.25% | 95.30% | 91.51% |
 | **Flip-TTA, `thr = 0.70` (app default)** | **95.45%** | **95.54%** | **91.90%** |
 
-### Stage 2 — Classification (ConvNeXt-Tiny on HAM10000, `n = 1,476` lesion-grouped test split)
-- **Test accuracy:** `86.2%` | **Test macro-F1:** `0.809` | **Balanced accuracy:** `81.6%` | **Melanoma recall:** `71.7%`
+### Stage 2 — Classification (ConvNeXt-Tiny EMA on HAM10000, `n = 1,476` lesion-grouped test split, 4x TTA)
+- **Val macro-F1 (4x TTA):** `0.812` *(epoch 13 plain: `0.821`)* | **Test accuracy:** `86.2%` | **Test macro-F1:** `0.809` | **Balanced accuracy:** `81.6%` | **Weighted F1:** `0.864` | **Melanoma recall:** `71.7%`
 
 If you retrain the models, keep the `MUST MATCH TRAINING` block in `pipeline.py` aligned with your training notebooks:
 - `SEG_SIZE = 320`, `SEG_THR = 0.70`, `RETRY_THRS = (0.5, 0.3, 0.15)`
